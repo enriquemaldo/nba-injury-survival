@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.models.coxph import CoxPH
-from src.models.neural import breslow_cumhaz, splits, static_columns
+from src.models.neural import FAMILIES, RUNS, breslow_cumhaz, seq_drop_mask, splits, static_columns
 
 
 def _data(n=3000, seed=0):
@@ -119,6 +119,24 @@ def test_models_forward_with_padding():
         m = build_model(kind, 7, 13, ns).eval()
         out = m(**(x if ns else {"static": x["static"]}))
         assert out.shape == (n,) and torch.isfinite(out).all()
+
+
+def test_tf5_ablation_runs_drop_the_right_inputs():
+    from src.sequence.build import GAME_SCHEDULE, GAME_STATS
+    data = {"game_feature_names": np.array(GAME_STATS + GAME_SCHEDULE)}
+    for f in FAMILIES:
+        spec = RUNS[f"tf5_no_{f}"]
+        assert spec["kind"] == "transformer" and spec["n_seq"] == 5 and spec["drop"] == [f]
+        dropped = set(data["game_feature_names"][seq_drop_mask(data, spec.get("drop_seq", ()))])
+        assert dropped == {"workload": set(GAME_STATS), "schedule": {"days_rest", "back_to_back", "is_home", "gap_days"},
+                           "travel": {"travel_km", "abs_tz_shift_h"}}.get(f, set())
+    assert "drop_seq" not in RUNS["tf5_no_workload_summary"]
+    assert not seq_drop_mask(data, []).any()
+    try:
+        seq_drop_mask(data, ["not_a_feature"])
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ src/
   models/baselines.py        logistic regression, XGBoost, Cox + sensitivity runs
   analysis/within_player.py  does recent workload predict WHEN a player is injured?
   analysis/ablations.py      Cox feature-family ablations (paired CIs)
+  analysis/transformer_ablations.py  feature-family ablations of the final 5-game Transformer
   sequence/build.py          previous-20-game sequences for the Transformer
   models/neural.py           DeepSurv and Transformer + DeepSurv (PyTorch)
   models/compare.py          all models compared + Update 3 evidence pack
@@ -274,6 +275,20 @@ uses 10% of training players held out; the validation season is used only for
 evaluation and the test season is untouched. Run a subset with e.g.
 `--runs deepsurv tf_full --seeds 1`; `--device mps` uses the Apple GPU.
 Trained weights are saved for the SHAP phase.
+
+Feature-family ablations of the final model (5-game Transformer), added after
+the main runs:
+
+```bash
+python -m src.models.neural --runs tf5_ablations    # 6 variants x 3 seeds (~15-30 min on a laptop CPU)
+python -m src.analysis.transformer_ablations       # paired drop in validation C-index vs. tf_len5
+```
+
+Each variant removes one family everywhere the Transformer sees it: the
+tabular features and the matching per-game inputs (workload, schedule, travel);
+`tf5_no_workload_summary` removes only the tabular workload features. Results
+in `data/processed/analysis/transformer_ablations.md`; a copy is in
+`reports/update6/`.
 
 ### 13. Compare everything (Update 3 evidence)
 

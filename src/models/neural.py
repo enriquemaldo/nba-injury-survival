@@ -16,6 +16,13 @@ Runs (python -m src.models.neural --runs ...):
                       workload ones (tests sequence vs. hand-made aggregates)
     tf_len5, tf_len10 Transformer with 5 / 10 previous games (sequence-length study)
     ablations         DeepSurv without each feature family
+    tf5_ablations     5-game Transformer (the final model) without each feature family,
+                      removed everywhere the model sees it: the tabular features AND the
+                      matching per-game inputs (workload: minutes, possessions, shots,
+                      free throws, rebounds, fouls; schedule: rest, back-to-back, home,
+                      gap; travel: distance, time zone). Plus tf5_no_workload_summary:
+                      only the tabular workload features removed (raw games kept).
+                      Compare with tf_len5: python -m src.analysis.transformer_ablations
 Each run trains 3 seeds; results report mean +/- sd and a seed-averaged ensemble.
 
 Training: training seasons only. 10% of training PLAYERS are held out for early
@@ -26,6 +33,7 @@ touched.
     python -m src.models.neural --smoke          # 1-minute end-to-end check
     python -m src.models.neural                  # everything (~45-60 min on a laptop CPU)
     python -m src.models.neural --runs deepsurv tf_full --seeds 1
+    python -m src.models.neural --runs tf5_ablations          # ~18 trainings
 """
 import argparse
 import json
@@ -36,13 +44,16 @@ import pandas as pd
 
 from src.config import CLASSIF_DAYS, PROCESSED, TRAIN_SEASONS
 from src.models.metrics import auc_at, brier_at, c_index
-from src.sequence.build import OUT as SEQ_PATH
+from src.sequence.build import GAME_STATS, OUT as SEQ_PATH
 
 OUT = PROCESSED / "neural"
 OUT.mkdir(parents=True, exist_ok=True)
 (OUT / "models").mkdir(exist_ok=True)
 H = CLASSIF_DAYS
 FAMILIES = ["workload", "schedule", "travel", "history", "bio"]
+# per-game (sequence) inputs that belong to each family; history and bio have none
+SEQ_FAMILY = {"workload": list(GAME_STATS), "schedule": ["days_rest", "back_to_back", "is_home", "gap_days"],
+              "travel": ["travel_km", "abs_tz_shift_h"]}
 
 CONFIG = {  # fixed in advance
     "batch_size": 4096, "lr": 1e-3, "weight_decay": 1e-4, "max_epochs": 30, "patience": 4,
@@ -57,7 +68,10 @@ RUNS = {
     "tf_len5": dict(kind="transformer", n_seq=5, drop=[]),
     "tf_len10": dict(kind="transformer", n_seq=10, drop=[]),
     **{f"deepsurv_no_{f}": dict(kind="deepsurv", n_seq=0, drop=[f]) for f in FAMILIES},
+    **{f"tf5_no_{f}": dict(kind="transformer", n_seq=5, drop=[f], drop_seq=SEQ_FAMILY.get(f, [])) for f in FAMILIES},
+    "tf5_no_workload_summary": dict(kind="transformer", n_seq=5, drop=["workload"]),
 }
+TF5_ABLATIONS = [f"tf5_no_{f}" for f in FAMILIES] + ["tf5_no_workload_summary"]
 
 
 # ===================================================== numpy helpers (tested) ==
@@ -69,6 +83,17 @@ def load(path=SEQ_PATH):
 def static_columns(data, drop):
     keep = ~np.isin(data["static_family"], drop)
     return np.flatnonzero(keep)
+
+
+def seq_drop_mask(data, drop_seq):
+    """Boolean mask over the per-game features to blank out. Features are standardized,
+    so setting a column to 0 replaces it with its training mean: the model gets no
+    information from it."""
+    names = np.asarray(data["game_feature_names"]).astype(str)
+    missing = sorted(set(drop_seq) - set(names))
+    if missing:
+        raise ValueError(f"unknown per-game features: {missing}")
+    return np.isin(names, list(drop_seq))
 
 
 def splits(data, seed, inner_frac=CONFIG["inner_frac"], train_seasons=TRAIN_SEASONS, eval_mask=None):
@@ -175,14 +200,18 @@ def build_model(kind, n_static, n_step, n_seq):
 class Batcher:
     """Turns row indices into model inputs (gathering each row's previous games)."""
 
-    def __init__(self, data, cols, n_seq, device):
+    def __init__(self, data, cols, n_seq, device, drop_seq=()):
         torch = _torch()
         self.torch, self.device, self.n_seq = torch, device, n_seq
         self.static = torch.from_numpy(data["static_X"][:, cols]).to(device)
         self.time = torch.from_numpy(data["time"].astype(np.float32)).to(device)
         self.event = torch.from_numpy(data["event"].astype(np.float32)).to(device)
         if n_seq:
-            self.game_X = torch.from_numpy(data["game_X"]).to(device)
+            game_X = data["game_X"]
+            if len(drop_seq):
+                game_X = game_X.copy()
+                game_X[:, seq_drop_mask(data, drop_seq)] = 0.0
+            self.game_X = torch.from_numpy(game_X).to(device)
             self.seq_idx = torch.from_numpy(data["seq_idx"][:, -n_seq:].astype(np.int64)).to(device)
             self.seq_dt = torch.from_numpy(data["seq_dt"][:, -n_seq:]).to(device)
 
@@ -218,7 +247,7 @@ def train_one(data, run, seed, device, smoke=False, log=print, train_seasons=TRA
     if smoke:
         rng = np.random.default_rng(seed)
         fit, inner, val = (rng.choice(a, min(len(a), n), replace=False) for a, n in ((fit, 20000), (inner, 4000), (val, 4000)))
-    batcher = Batcher(data, cols, spec["n_seq"], device)
+    batcher = Batcher(data, cols, spec["n_seq"], device, drop_seq=spec.get("drop_seq", ()))
     model = build_model(spec["kind"], len(cols), data["game_X"].shape[1], spec["n_seq"]).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=CONFIG["lr"], weight_decay=CONFIG["weight_decay"])
     t_in, e_in = data["time"][inner], data["event"][inner]
@@ -274,12 +303,15 @@ def main():
     ap.add_argument("--smoke", action="store_true", help="tiny end-to-end check (~1 min)")
     args = ap.parse_args()
     torch = _torch()
-    runs = [r for a in args.runs for r in ([f"deepsurv_no_{f}" for f in FAMILIES] if a == "ablations" else [a])]
+    alias = {"ablations": [f"deepsurv_no_{f}" for f in FAMILIES], "tf5_ablations": TF5_ABLATIONS}
+    runs = [r for a in args.runs for r in alias.get(a, [a])]
     if args.smoke:
-        runs, args.seeds = ["deepsurv", "tf_full"], 1
+        runs = ["tf5_no_workload"] if args.runs == ["tf5_ablations"] else ["deepsurv", "tf_full"]
+        args.seeds = 1
     data = load()
     present = set(data["static_family"])
-    runs = [r for r in runs if not (r.startswith("deepsurv_no_") and r.removeprefix("deepsurv_no_") not in present)]
+    runs = [r for r in runs if not (r.startswith(("deepsurv_no_", "tf5_no_")) and
+                                    r.split("_no_")[1].removesuffix("_summary") not in present)]
     print(f"torch {torch.__version__} on {args.device}; runs: {runs}; seeds: {args.seeds}")
 
     results, preds = [], {}
