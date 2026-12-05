@@ -148,10 +148,10 @@ def evaluate_set(df, preds, models):
 
 def table(rows):
     return pd.DataFrame([{
-        "model": r["model"], "c_index": r["c_index"], "c_95ci": f"{r['c_ci'][0]:.3f}–{r['c_ci'][1]:.3f}",
+        "model": r["model"], "c_index": r["c_index"], "c_95ci": f"{r['c_ci'][0]:.4f}–{r['c_ci'][1]:.4f}",
         "c_minus_cox": r.get("dc", 0.0),
-        "paired_95ci": f"{r['dc_ci'][0]:+.3f} to {r['dc_ci'][1]:+.3f}" if "dc_ci" in r else "",
-        "auc_14d": r["auc_14d"], "auc_95ci": f"{r['auc_ci'][0]:.3f}–{r['auc_ci'][1]:.3f}",
+        "paired_95ci": f"{r['dc_ci'][0]:+.4f} to {r['dc_ci'][1]:+.4f}" if "dc_ci" in r else "",
+        "auc_14d": r["auc_14d"], "auc_95ci": f"{r['auc_ci'][0]:.4f}–{r['auc_ci'][1]:.4f}",
         "brier_14d": r["brier_14d"], "mean_pred_14d": r["mean_pred_14d"], "observed_14d": r["observed_14d"]}
         for r in rows])
 

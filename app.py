@@ -49,7 +49,7 @@ def ordinal(n):
 
 
 def pct(v):
-    return f"{100 * v:.1f}%"
+    return f"{100 * v:.2f}%"
 
 
 def _style(ax):
@@ -102,7 +102,7 @@ def driver_chart(d):
     pad = 0.2 * (hi - lo or 1.0)
     ax.set_xlim(lo - (pad if lo < 0 else 0), hi + pad)
     for yi, v in zip(yy, d.shap):
-        ax.text(v + (0.01 if v >= 0 else -0.01) * (hi - lo or 1), yi, f"×{np.exp(v):.2f}", va="center",
+        ax.text(v + (0.01 if v >= 0 else -0.01) * (hi - lo or 1), yi, f"×{np.exp(v):.4f}", va="center",
                 ha="left" if v >= 0 else "right", fontsize=8.5, color=TXT)
     ax.axvline(0, color=TXT, lw=0.8)
     ax.set_yticks(yy, d.name)
@@ -125,21 +125,28 @@ SEQ_PLAIN = {"MIN": "Minutes", "poss": "Possessions used", "FGA": "Shot attempts
 
 def temporal_chart(phi, names, col_labels):
     """Heatmap: per-game inputs (rows) x previous games (columns, oldest -> newest), SHAP in log-hazard."""
+    from matplotlib.colors import TwoSlopeNorm
     phi = np.asarray(phi, float)                                   # [games, inputs]
     order = np.argsort(-np.abs(phi).sum(0))
     m = phi[:, order].T
     lab = [SEQ_PLAIN.get(names[j], names[j]) for j in order]
-    lim = max(float(np.abs(m).max()), np.log(1.15))   # fixed scale: full color = ×1.15 (or the largest cell)
-    fig, ax = plt.subplots(figsize=(11, 0.36 * len(lab) + 1.3), dpi=150)
-    from matplotlib.colors import TwoSlopeNorm
-    ax.imshow(m, aspect="auto", cmap="RdBu_r", norm=TwoSlopeNorm(0, -lim, lim))
+    lim = max(float(np.abs(m).max()), np.log(1.02))    # strongest cell of this prediction = full color
+    norm = TwoSlopeNorm(0, -lim, lim)
+    cmap = plt.get_cmap("RdBu_r")
+    fig, ax = plt.subplots(figsize=(12, 0.62 * len(lab) + 1.6), dpi=150)
+    ax.imshow(m, aspect="auto", cmap=cmap, norm=norm)
     for i in range(m.shape[0]):
         for j in range(m.shape[1]):
-            if abs(m[i, j]) >= 0.015:
-                ax.text(j, i, f"×{np.exp(m[i, j]):.2f}", ha="center", va="center", fontsize=7.5,
-                        color="white" if abs(m[i, j]) > 0.55 * lim else "#1a1a1a")
-    ax.set_xticks(range(m.shape[1]), col_labels, fontsize=8.5)
-    ax.set_yticks(range(len(lab)), lab, fontsize=8.5)
+            r_, g_, b_, _ = cmap(norm(m[i, j]))
+            dark = 0.299 * r_ + 0.587 * g_ + 0.114 * b_ < 0.55
+            ax.text(j, i, f"\u00d7{np.exp(m[i, j]):.4f}", ha="center", va="center", fontsize=11,
+                    color="white" if dark else "#111111", fontweight="bold" if abs(m[i, j]) >= 0.5 * lim else "normal")
+    for k in range(1, m.shape[1]):                                  # gaps between cells
+        ax.axvline(k - 0.5, color="#0e1117", lw=3)
+    for k in range(1, m.shape[0]):
+        ax.axhline(k - 0.5, color="#0e1117", lw=3)
+    ax.set_xticks(range(m.shape[1]), col_labels, fontsize=11)
+    ax.set_yticks(range(len(lab)), lab, fontsize=11.5)
     ax.tick_params(colors=TXT, length=0)
     ax.xaxis.tick_top()
     for sp in ax.spines.values():
@@ -165,8 +172,8 @@ def temporal_section(seq, r):
     st.subheader("How each previous game contributed")
     st.caption("Temporal SHAP attribution of the Transformer + DeepSurv prediction: each cell is how much one "
                "statistic from one of the last 5 games moved the risk (red raises it, blue lowers it; "
-               "×1.10 = hazard multiplied by 1.10). Oldest game on the left, most recent on the right. "
-               "The color scale is the same for every player (full color = ×1.15), so pale cells are small effects.")
+               "×1.1000 = hazard multiplied by 1.1000). Oldest game on the left, most recent on the right. "
+               "Rows are sorted by total effect, and the strongest cell of this prediction is shown in full color.")
     fig = temporal_chart(phi, seq["names"], cols)
     st.pyplot(fig, use_container_width=True)
     plt.close(fig)
@@ -200,11 +207,11 @@ def player_page(games, drv, log, inj, seq=None):
     st.markdown(f"**Transformer + DeepSurv (5 games) — prediction before {r.GAME_DATE:%b %d, %Y}**")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("14-day injury risk", pct(r.risk), help="Main model: Transformer over the last 5 games + DeepSurv")
-    m2.metric("vs. season average", f"{r.x_avg:.1f}×", help="This risk divided by the season's average risk")
+    m2.metric("vs. season average", f"{r.x_avg:.4f}×", help="This risk divided by the season's average risk")
     m3.metric("Percentile (season)", ordinal(r.percentile), help="Share of all player-games this season with lower risk")
     m4.metric("Cox model, for comparison", pct(r.cox_risk),
               help="Baseline Cox model on the summary features. On the test season both models ranked players "
-                   "equally well (C-index 0.752 vs 0.753).")
+                   "equally well (C-index 0.7522 vs 0.7533).")
 
     left, right = st.columns([3, 2])
     with left:
@@ -215,7 +222,7 @@ def player_page(games, drv, log, inj, seq=None):
         st.pyplot(fig, use_container_width=True)
         plt.close(fig)
         st.caption("The inputs that moved this prediction most, relative to an average player-game. "
-                   "×1.30 means the input multiplies the injury hazard by 1.3. "
+                   "×1.3000 means the input multiplies the injury hazard by 1.3000. "
                    "Associations learned from data, not causes.")
     with right:
         st.subheader("Previous games")
@@ -263,11 +270,11 @@ def team_page(games, drv):
     up = drv[drv.row.isin(roster.row) & (drv.shap > 0)].sort_values("shap", ascending=False) \
         .drop_duplicates("row").set_index("row")
     unitless = up.label.str.replace(r" \((in|lb|km|h)\)$", "", regex=True)
-    main = [f"{unitless[i] + ' (' + up.value[i] + ')' if up.value[i] else up.label[i]}  ×{np.exp(up.shap[i]):.2f}"
+    main = [f"{unitless[i] + ' (' + up.value[i] + ')' if up.value[i] else up.label[i]}  ×{np.exp(up.shap[i]):.4f}"
             if i in up.index else "—" for i in roster.row]
     out = pd.DataFrame({
         "Player": roster.PLAYER_NAME.to_numpy(),
-        "14-day risk": (100 * roster.risk).round(1).to_numpy(),
+        "14-day risk": (100 * roster.risk).round(2).to_numpy(),
         "× season avg": roster.x_avg.to_numpy(),
         "Percentile": roster.percentile.round(0).astype(int).to_numpy(),
         "Top factor raising risk": main,
@@ -275,8 +282,8 @@ def team_page(games, drv):
     st.dataframe(out, hide_index=True, use_container_width=True,
                  column_config={"14-day risk": st.column_config.ProgressColumn(
                      "14-day risk (%)", min_value=0.0, max_value=float(max(out["14-day risk"].max(), 1.0)),
-                     format="%.1f"),
-                     "× season avg": st.column_config.NumberColumn("× season avg", format="%.1f×")})
+                     format="%.2f"),
+                     "× season avg": st.column_config.NumberColumn("× season avg", format="%.4f×")})
     st.caption("Top factor raising risk: the input with the largest SHAP contribution pushing this player's risk "
                "up, with the factor by which it multiplies the hazard.")
 
@@ -289,11 +296,11 @@ def _img(col, path, caption):
 def _results_table(t, s_):
     sub = t[t.set == s_]
     return pd.DataFrame({
-        "Model": sub.model, "C-index": sub.c_index.map("{:.3f}".format), "95% CI": sub.c_95ci,
-        "vs Cox": sub.c_minus_cox.map("{:+.3f}".format), "Paired 95% CI": sub.paired_95ci,
-        "AUC (14 d)": sub.auc_14d.map("{:.3f}".format), "Brier (14 d)": sub.brier_14d.map("{:.4f}".format),
-        "Predicted 14-d risk": sub.mean_pred_14d.map(lambda v: f"{100 * v:.1f}%"),
-        "Observed": sub.observed_14d.map(lambda v: f"{100 * v:.1f}%")})
+        "Model": sub.model, "C-index": sub.c_index.map("{:.4f}".format), "95% CI": sub.c_95ci,
+        "vs Cox": sub.c_minus_cox.map("{:+.4f}".format), "Paired 95% CI": sub.paired_95ci,
+        "AUC (14 d)": sub.auc_14d.map("{:.4f}".format), "Brier (14 d)": sub.brier_14d.map("{:.4f}".format),
+        "Predicted 14-d risk": sub.mean_pred_14d.map(lambda v: f"{100 * v:.2f}%"),
+        "Observed": sub.observed_14d.map(lambda v: f"{100 * v:.2f}%")})
 
 
 MAIN_MODEL = "Transformer + DeepSurv (5 games)"
@@ -310,13 +317,13 @@ def ranking_chart(test):
         col = BLUE if main else ("#b0b4ba" if m != "Cox" else GREY)
         ax.plot([lo_, hi_], [yi, yi], color=col, lw=3 if main else 2, solid_capstyle="round", alpha=0.9)
         ax.plot(r.c_index, yi, "o", color=col, ms=9 if main else 7)
-        ax.text(hi_ + 0.004, yi, f"{r.c_index:.3f}", va="center", fontsize=9, color=TXT,
+        ax.text(hi_ + 0.004, yi, f"{r.c_index:.4f}", va="center", fontsize=9, color=TXT,
                 fontweight="bold" if main else "normal")
     ax.set_yticks(y, list(d.index))
     for lab in ax.get_yticklabels():
         if lab.get_text() == MAIN_MODEL:
             lab.set_fontweight("bold")
-    ax.set_xlim(0.6, 0.85)
+    ax.set_xlim(0.6, 0.865)
     ax.set_xlabel("C-index, test season 2023-24 (95% CI)")
     _style(ax)
     ax.grid(axis="y", visible=False)
@@ -344,7 +351,7 @@ def groups_chart(rg):
     ax.bar(x - 0.19, 100 * rg.predicted, 0.36, color=BLUE, label="Predicted")
     ax.bar(x + 0.19, 100 * rg.observed, 0.36, color="#b0b4ba", label="Observed")
     for xi, v in zip(x, rg.observed):
-        ax.text(xi + 0.19, 100 * v + 0.2, f"{100 * v:.1f}%", ha="center", fontsize=8, color=TXT)
+        ax.text(xi + 0.19, 100 * v + 0.2, f"{100 * v:.2f}%", ha="center", fontsize=8, color=TXT)
     ax.set_xticks(x, names)
     ax.set_ylabel("14-day injury rate (%)")
     ax.set_xlabel("Predicted-risk quintile (test season 2023-24)")
@@ -370,7 +377,7 @@ def families_chart(fam):
     ax.barh(y + 0.18, 100 * tf.share, 0.34, color=BLUE, label="Transformer + DeepSurv")
     ax.barh(y - 0.18, [100 * cx.get(f, 0) for f in tf.family], 0.34, color="#b0b4ba", label="Cox")
     for yi, v in zip(y, tf.share):
-        ax.text(100 * v + 0.6, yi + 0.18, f"{100 * v:.0f}%", va="center", fontsize=8.5, color=TXT)
+        ax.text(100 * v + 0.6, yi + 0.18, f"{100 * v:.2f}%", va="center", fontsize=8.5, color=TXT)
     ax.set_yticks(y, [FAMILY_PLAIN.get(f, f) for f in tf.family])
     ax.set_xlabel("Share of total attribution (%)")
     _style(ax)
@@ -426,21 +433,21 @@ def model_page(games):
     with r1:
         st.markdown("### Held-out test performance (2023-24)")
         st.markdown(f"The Transformer + DeepSurv model showed **{verdict}** the Cox baseline on the held-out "
-                    f"season (C-index {tf.c_index:.3f} vs. {cox.c_index:.3f}; difference {tf.c_minus_cox:+.3f}, "
+                    f"season (C-index {tf.c_index:.4f} vs. {cox.c_index:.4f}; difference {tf.c_minus_cox:+.4f}, "
                     f"paired 95% CI {tf.paired_95ci}).")
         st.caption("Models were trained on 2016-17 through 2022-23 and evaluated once on 2023-24. The comparison "
                    "with the Cox baseline was specified before the test season was evaluated.")
         k1, k2, k3 = st.columns(3)
-        k1.metric("Transformer + DeepSurv (5 games)", f"{tf.c_index:.3f}", help=f"C-index, 95% CI {tf.c_95ci}")
-        k2.metric("Cox baseline", f"{cox.c_index:.3f}", help=f"C-index, 95% CI {cox.c_95ci}")
-        k3.metric("Difference", f"{tf.c_minus_cox:+.3f}", help=f"Paired 95% CI {tf.paired_95ci}")
+        k1.metric("Transformer + DeepSurv (5 games)", f"{tf.c_index:.4f}", help=f"C-index, 95% CI {tf.c_95ci}")
+        k2.metric("Cox baseline", f"{cox.c_index:.4f}", help=f"C-index, 95% CI {cox.c_95ci}")
+        k3.metric("Difference", f"{tf.c_minus_cox:+.4f}", help=f"Paired 95% CI {tf.paired_95ci}")
 
         st.markdown("#### Discrimination by model")
         a, b = st.columns([3, 2], gap="large")
         _show(ranking_chart(test), a)
         b.markdown("The **C-index** is the probability that, for two player-games, the model assigns the higher "
-                   "risk to the one followed sooner by an injury (0.5 = chance, 1.0 = perfect ranking).\n\n"
-                   "All models fall near 0.75. Their 95% confidence intervals overlap substantially, so the "
+                   "risk to the one followed sooner by an injury (0.5000 = chance, 1.0000 = perfect ranking).\n\n"
+                   f"All models fall between {test.c_index.min():.4f} and {test.c_index.max():.4f}. Their 95% confidence intervals overlap substantially, so the "
                    "differences between models are not statistically reliable.")
 
         st.markdown("#### Observed injury rates by predicted-risk quintile")
@@ -449,12 +456,12 @@ def model_page(games):
         _show(groups_chart(rg), a)
         ratio = rg.observed.iloc[-1] / max(rg.observed.iloc[0], 1e-9)
         b.markdown(f"Player-games in the highest predicted-risk quintile had a 14-day injury rate of "
-                   f"**{100 * rg.observed.iloc[-1]:.1f}%**, compared with **{100 * rg.observed.iloc[0]:.1f}%** "
-                   f"in the lowest quintile (**{ratio:.0f}×** higher).\n\n"
+                   f"**{100 * rg.observed.iloc[-1]:.2f}%**, compared with **{100 * rg.observed.iloc[0]:.2f}%** "
+                   f"in the lowest quintile (**{ratio:.4f}×** higher).\n\n"
                    + (f"Predicted and observed rates follow the same pattern across quintiles. "
                       if np.all(np.diff(rg.observed) > 0) else "")
-                   + f"On average the model predicts {100 * tf.mean_pred_14d:.1f}% against an observed "
-                   f"{100 * tf.observed_14d:.1f}%"
+                   + f"On average the model predicts {100 * tf.mean_pred_14d:.2f}% against an observed "
+                   f"{100 * tf.observed_14d:.2f}%"
                    + (", a modest overestimate." if tf.mean_pred_14d > tf.observed_14d * 1.05 else
                       ", a modest underestimate." if tf.mean_pred_14d < tf.observed_14d * 0.95 else "."))
 
@@ -469,12 +476,12 @@ def model_page(games):
             a, b = st.columns([3, 2], gap="large")
             _show(families_chart(fam), a)
             sh = fam[fam.model == "transformer"].set_index("family").share
-            b.markdown(f"- **Injury history** accounts for **{100 * sh.get('history', 0):.0f}%** of the "
+            b.markdown(f"- **Injury history** accounts for **{100 * sh.get('history', 0):.2f}%** of the "
                        f"Transformer's attribution, similar to the Cox model.\n"
                        f"- **Minutes and usage over the last 5 games**, the sequence input unique to the "
-                       f"Transformer, account for **{100 * sh.get('workload_seq', 0):.0f}%**.\n"
+                       f"Transformer, account for **{100 * sh.get('workload_seq', 0):.2f}%**.\n"
                        f"- **Travel** and **schedule** contribute little "
-                       f"({100 * sh.get('travel', 0):.0f}% and {100 * sh.get('schedule', 0):.0f}%).")
+                       f"({100 * sh.get('travel', 0):.2f}% and {100 * sh.get('schedule', 0):.2f}%).")
         if top_f.exists():
             st.markdown("#### Most influential inputs")
             a, b = st.columns([3, 2], gap="large")
