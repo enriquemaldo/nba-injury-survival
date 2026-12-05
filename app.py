@@ -6,6 +6,8 @@ player-game in the held-out seasons, with the SHAP drivers of each prediction.
     python -m src.dashboard.prepare      # once, after the final evaluation and SHAP
     streamlit run app.py
 """
+import base64
+import io
 from pathlib import Path
 
 import matplotlib
@@ -41,6 +43,16 @@ def load():
         seq = {"phi": z["phi"], "names": [str(n) for n in z["names"]],
                "games": pd.read_csv(DATA / "seq_games.csv.gz", parse_dates=["GAME_DATE"])}
     return games, drv, log, inj, seq
+
+
+def show_fig(fig, where=st):
+    """Draw a matplotlib figure inline (embedded in the page), not as a temporary media file. Streamlit
+    deletes media files when a browser session ends, so a restored or reconnected tab showed blank charts."""
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=fig.dpi, transparent=True)
+    plt.close(fig)
+    where.markdown(f'<img src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}" '
+                   'style="width:100%; height:auto;">', unsafe_allow_html=True)
 
 
 def ordinal(n):
@@ -175,8 +187,7 @@ def temporal_section(seq, r):
                "×1.1000 = hazard multiplied by 1.1000). Oldest game on the left, most recent on the right. "
                "Rows are sorted by total effect, and the strongest cell of this prediction is shown in full color.")
     fig = temporal_chart(phi, seq["names"], cols)
-    st.pyplot(fig, use_container_width=True)
-    plt.close(fig)
+    show_fig(fig)
 
 
 # ---------------------------------------------------------------- pages -----
@@ -199,8 +210,7 @@ def player_page(games, drv, log, inj, seq=None):
     avg = g.risk.mean()
 
     fig = risk_chart(pg, pinj, r.row, avg)
-    st.pyplot(fig, use_container_width=True)
-    plt.close(fig)
+    show_fig(fig)
     st.caption("Each point is the Transformer + DeepSurv model's risk of a lower-leg non-contact injury in the "
                "14 days after that game, using only information available before it.")
 
@@ -219,8 +229,7 @@ def player_page(games, drv, log, inj, seq=None):
         st.caption("SHAP explanation of the Transformer + DeepSurv prediction")
         d = drv[drv.row == r.row].sort_values("rank")
         fig = driver_chart(d)
-        st.pyplot(fig, use_container_width=True)
-        plt.close(fig)
+        show_fig(fig)
         st.caption("The inputs that moved this prediction most, relative to an average player-game. "
                    "×1.3000 means the input multiplies the injury hazard by 1.3000. "
                    "Associations learned from data, not causes.")
@@ -289,8 +298,12 @@ def team_page(games, drv):
 
 
 def _img(col, path, caption):
+    """Embed a saved figure inline (not as a temporary media file, see show_fig)."""
     if path.exists():
-        col.image(str(path), caption=caption, use_container_width=True)
+        b64 = base64.b64encode(path.read_bytes()).decode()
+        col.markdown(f'<img src="data:image/png;base64,{b64}" style="width:100%; height:auto; background:white;">'
+                     f'<p style="text-align:center; opacity:0.7; font-size:0.9em;">{caption}</p>',
+                     unsafe_allow_html=True)
 
 
 def _results_table(t, s_):
@@ -413,8 +426,7 @@ def top_inputs_chart(top, n=10):
 
 
 def _show(fig, where=st):
-    where.pyplot(fig, use_container_width=True)
-    plt.close(fig)
+    show_fig(fig, where)
 
 
 def model_page(games):
